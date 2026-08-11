@@ -247,7 +247,7 @@ export function Methodology() {
         are on{" "}
         <a
           className="underline"
-          href="https://github.com/youversion/biblelab-bible-accuracy-benchmark"
+          href="https://github.com/youversion/biblab-bibleaccuracybenchmark"
         >
           GitHub
         </a>

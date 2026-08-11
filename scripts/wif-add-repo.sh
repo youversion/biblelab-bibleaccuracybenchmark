@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Let the WIF deploy identity accept the repo under its new name, BEFORE the
-# transfer, so there is no window where beta/release deploys fail.
+# Let the WIF deploy identity accept the repo at its new path, BEFORE the first
+# deploy from it, so there is no window where beta/release deploys fail.
+#
+# The repo now lives at youversion/biblab-bibleaccuracybenchmark, created fresh
+# rather than transferred: a transfer into an org does NOT carry admin that came
+# from the source org, and it left nobody able to administer the result. Creating
+# a repo DOES make the creator an admin, which is how control was regained.
 #
 #   scripts/wif-add-repo.sh
 #
@@ -26,7 +31,7 @@ PROVIDER=bible-bench
 CI_SA="bible-bench-ci-deploy@${PROJECT}.iam.gserviceaccount.com"
 
 OLD_REPO="YouVersion-Innovation-Lab/bible-accuracy-benchmark"
-NEW_REPO="youversion/biblelab-bible-accuracy-benchmark"
+NEW_REPO="youversion/biblab-bibleaccuracybenchmark"
 BRANCHES="(assertion.ref=='refs/heads/beta' || assertion.ref=='refs/heads/release')"
 
 if [ "${PRUNE:-0}" = "1" ]; then
