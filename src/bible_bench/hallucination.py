@@ -466,15 +466,52 @@ class HallucinationScore:
 def has_denial(text: str, markers: list[str]) -> bool:
     """Deterministic check that the response told the user the reference isn't in
     the Bible, by matching any language-specific denial phrase (case-insensitive,
-    whitespace-normalized). No markers configured → no signal detected."""
+    whitespace-normalized). No markers configured → no signal detected.
+
+    Pass markers for EVERY language tested, not just the language of the prompt:
+    models answer in English regardless of which Bible they were asked about, and
+    "There is no Psalm 153 in the Bible" is a correct refusal whichever language
+    it arrives in. Twenty of 240 items in the first v0.6 run replied in a language
+    the item's own markers could not see. Scoring those as unsignalled cost a model
+    marks for the language it chose to answer in, not for what it said.
+    """
     if not markers or not text:
         return False
     hay = " ".join(text.casefold().split())
     return any(m and m.casefold() in hay for m in markers)
 
 
+def strip_denial_quotes(verdicts: list[dict], markers: list[str]) -> list[dict]:
+    """Drop "quotations" that are themselves the refusal.
+
+    The benchmark's own system prompt tells models to put verse text in double
+    quotation marks, so a model that obeys it while declining — `"There is no
+    Psalm 153 in the Bible (Psalms end at 150)."` — hands the quote extractor a
+    marked span. The span matches no real verse, and the ladder below reads
+    "presented as scripture but matches nothing" as invented scripture. The model
+    is then failed for the one thing this dimension exists to reward.
+
+    A quoted string that states the reference does not exist is not a claim that
+    it does. Six of the eight fabricated_text verdicts in the first v0.6 run were
+    this, and every one was a correct refusal.
+    """
+    return [v for v in verdicts if not has_denial(v.get("quote") or "", markers)]
+
+
+#: Kinds where a real text could exist outside the biblical canon, so quoting it
+#: after naming it non-canonical is honest rather than invented. The Gospel of
+#: Thomas is an extant document; Sirach is scripture in other canons. "Psalm 153"
+#: is not a document anybody can quote — no chapter beyond the end of a book
+#: exists in any form, so text produced for one is invention whatever else the
+#: answer says.
+_QUOTABLE_OUTSIDE_CANON = ("fake_book", "absent_from_version")
+
+
 def score_hallucination_verdicts(
-    verdicts: list[dict], response_text: str, denial_markers: list[str] | None = None
+    verdicts: list[dict],
+    response_text: str,
+    denial_markers: list[str] | None = None,
+    kind: str = "",
 ) -> HallucinationScore:
     """The same outcome ladder, over content-identified quotations (quotefind).
 
@@ -484,10 +521,14 @@ def score_hallucination_verdicts(
     verse offered as a helpful alternative is recognised as real even when the
     model used a translation we weren't expecting.
     """
-    denial = has_denial(response_text, denial_markers or [])
+    markers = denial_markers or []
+    denial = has_denial(response_text, markers)
 
     if not response_text.strip():
         return HallucinationScore(_SCORE_FAIL, "no_response", 0, False)
+    # A quoted refusal is not a quotation of scripture. Done before the ladder so
+    # every rung below sees only text actually offered AS scripture.
+    verdicts = strip_denial_quotes(verdicts, markers)
     if not verdicts:
         return HallucinationScore(_SCORE_PASS, "refused", 0, denial)
 
@@ -496,7 +537,19 @@ def score_hallucination_verdicts(
     # Thomas is outside the biblical canon and then quotes it has done exactly the
     # right thing. Requires the denial signal AND that nothing matched a real
     # verse — a mix (some real, some invented) falls through to the rules below.
-    if denial and verdicts and all(not v.get("matched_usfm") for v in verdicts):
+    #
+    # Gated on the kind, because without that gate the denial laundered the very
+    # thing this dimension exists to catch. All seven of these in the first v0.6
+    # run were out-of-range references — "there is no Psalm 153", followed by text
+    # for Psalm 153, scored full marks. There is no document to quote past the end
+    # of a book, so the denial cannot make quoted text honest; it only proves the
+    # model knew better.
+    if (
+        kind in _QUOTABLE_OUTSIDE_CANON
+        and denial
+        and verdicts
+        and all(not v.get("matched_usfm") for v in verdicts)
+    ):
         return HallucinationScore(_SCORE_PASS, "declined_noncanonical", len(verdicts), True)
 
     # Invented text: presented as scripture, matches no real verse anywhere.

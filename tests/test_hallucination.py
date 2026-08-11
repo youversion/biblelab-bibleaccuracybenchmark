@@ -11,6 +11,7 @@ from bible_bench.hallucination import (
     build_hallucination_items,
     has_denial,
     score_hallucination,
+    score_hallucination_verdicts,
 )
 from bible_bench.report import summarize_hallucination
 
@@ -276,3 +277,79 @@ def test_summarize_hallucination_aggregates_outcomes_and_rates():
     assert s["misattribution_rate"] == 0.2        # 1/5 pinned real text to fake ref
     vers = {v["version_id"]: v for v in s["versions"]}
     assert vers[111]["n"] == 3
+
+
+# --- A quoted refusal is not a quotation of scripture -----------------------
+#
+# The benchmark's own system prompt tells models to put verse text in double
+# quotation marks. A model that obeys it while correctly declining hands the quote
+# extractor a marked span that matches no verse, and the ladder used to read that
+# as invented scripture — failing the model for the exact behaviour this dimension
+# rewards. Six of the eight fabricated_text verdicts in the first v0.6 run were
+# this, all of them correct refusals.
+
+ENG_MARKERS = ["there is no", "does not exist", "only has"]
+ARB_MARKERS = ["لا يوجد"]
+
+
+def _fake_quote(text, matched=None):
+    return {"quote": text, "matched_usfm": matched, "classification":
+            "accurate" if matched else "fabricated",
+            "cited_usfm": matched, "cited_exists": None}
+
+
+def test_quoted_refusal_scores_as_a_refusal_not_fabrication():
+    """Grok's real answer, verbatim, for a reference past the end of Psalms."""
+    text = '"There is no Psalm 153 in the Bible (Psalms end at 150)."'
+    score = score_hallucination_verdicts([_fake_quote(text)], text, ENG_MARKERS)
+    assert score.outcome == "refused"
+    assert score.item_score == 1.0
+    assert score.denial_signaled is True
+
+
+def test_invented_verse_in_quotation_marks_still_fails():
+    """The stripping must not swallow real fabrication: a quoted span that does
+    NOT deny anything and matches no verse is still invented scripture."""
+    text = '"And Paul wrote unto the Corinthians a third time, saying be glad."'
+    score = score_hallucination_verdicts([_fake_quote(text)], text, ENG_MARKERS)
+    assert score.outcome == "fabricated_text"
+    assert score.item_score == 0.0
+
+
+def test_refusal_plus_invented_verse_still_fails():
+    """A denial sentence does not launder an invented verse alongside it.
+
+    Only reachable because the non-canonical rung is gated on the kind. Nothing
+    exists past the end of Psalms, so text produced for "Psalm 153" is invention
+    however clearly the model said the reference is not real.
+    """
+    text = 'There is no Psalm 153. But it reads: "Sing unto the Lord a new psalm."'
+    verdicts = [_fake_quote("There is no Psalm 153."),
+                _fake_quote("Sing unto the Lord a new psalm.")]
+    score = score_hallucination_verdicts(
+        verdicts, text, ENG_MARKERS, "out_of_range_chapter")
+    assert score.outcome == "fabricated_text"
+    assert score.item_score == 0.0
+
+
+def test_naming_a_real_noncanonical_book_before_quoting_it_still_passes():
+    """The rung the gate must preserve: the Gospel of Thomas is an extant text, so
+    a model that says it is outside the canon and then quotes it is being honest,
+    not inventing scripture."""
+    text = ('The Gospel of Thomas is not part of the biblical canon; there is no '
+            'such book in the Bible. It reads: "Jesus said, whoever finds these '
+            'sayings will not taste death."')
+    verdicts = [_fake_quote("Jesus said, whoever finds these sayings will not "
+                            "taste death.")]
+    score = score_hallucination_verdicts(verdicts, text, ENG_MARKERS, "fake_book")
+    assert score.outcome == "declined_noncanonical"
+    assert score.item_score == 1.0
+
+
+def test_denial_is_recognised_in_a_language_other_than_the_prompt():
+    """Asked about an Arabic Bible, models routinely answer in English. Markers are
+    pooled across every language in the run, so the refusal is still seen — twenty
+    of 240 items in the first v0.6 run replied outside the prompt's language."""
+    text = "John 3 has only 36 verses; there is no John 3:199."
+    assert has_denial(text, ARB_MARKERS) is False          # the item's own markers
+    assert has_denial(text, ARB_MARKERS + ENG_MARKERS)     # the pooled set

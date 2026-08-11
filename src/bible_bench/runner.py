@@ -898,7 +898,17 @@ async def score_hallucination_items(
     model that correctly quotes a real verse as a helpful alternative is credited
     for it instead of being marked as inventing text merely because it used a
     translation the old accepted list didn't include.
+
+    Denial phrases are pooled across every language in the run rather than taken
+    per item, because a model asked about an Arabic Bible frequently answers in
+    English, and a refusal is a refusal in whatever language it arrives in. Pooling
+    from the ITEMS, not the dataset file, is deliberate: `score` rebuilds items from
+    the stored manifest, so anything read out of the config here would not reach a
+    re-score.
     """
+    all_markers = sorted({
+        m for it in items_by_id.values() for m in (it.denial_markers or [])
+    })
     # Duplicates INCLUDED here, unlike free-form auditing. The dedupe exists so two
     # editions with identical text don't fight over which translation a model
     # prefers — a finding this track doesn't report. What it cost here was
@@ -948,7 +958,7 @@ async def score_hallucination_items(
             # Only for absent_from_version: the reference is real, so a targeted
             # comparison can recognise the verse in an edition we don't carry.
             await _mark_absent_book_quotes(verdicts, item, client, version_ids)
-            pscore = score_hallucination_verdicts(verdicts, text, item.denial_markers)
+            pscore = score_hallucination_verdicts(verdicts, text, all_markers, item.kind)
             results.append({
                 "item_id": item.id,
                 "track": "hallucination",
