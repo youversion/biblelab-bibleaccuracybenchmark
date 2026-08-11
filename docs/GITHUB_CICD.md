@@ -19,7 +19,7 @@ re-run). Also available as `scripts/gcp-setup.sh`.
 PROJECT=biblelabs-222720
 PROJNUM=424554024955
 REGION=us-central1
-REPO=youversion/biblab-bibleaccuracybenchmark
+REPO=youversion/biblelab-bibleaccuracybenchmark
 CI_SA=bible-bench-ci-deploy@${PROJECT}.iam.gserviceaccount.com
 
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com \

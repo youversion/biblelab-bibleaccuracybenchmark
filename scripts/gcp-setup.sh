@@ -6,7 +6,7 @@ set -euo pipefail
 PROJECT=biblelabs-222720
 PROJNUM=424554024955
 REGION=us-central1
-REPO=youversion/biblab-bibleaccuracybenchmark
+REPO=youversion/biblelab-bibleaccuracybenchmark
 CI_SA=bible-bench-ci-deploy@${PROJECT}.iam.gserviceaccount.com
 
 echo ">> Enabling APIs"

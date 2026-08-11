@@ -44,7 +44,7 @@ export function Layout() {
               Methodology
             </Link>
             <a
-              href="https://github.com/youversion/biblab-bibleaccuracybenchmark"
+              href="https://github.com/youversion/biblelab-bibleaccuracybenchmark"
               className="hover:text-white no-underline"
             >
               GitHub
