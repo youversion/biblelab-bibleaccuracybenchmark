@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Let the WIF deploy identity accept the repo under its new name, BEFORE the
+# transfer, so there is no window where beta/release deploys fail.
+#
+#   scripts/wif-add-repo.sh
+#
+# Two places pin the repo path, and a transfer breaks BOTH — the deploy job fails
+# at the auth step with "unable to acquire impersonated credentials", which looks
+# like a broken workflow rather than a renamed repo:
+#
+#   1. the provider's attribute condition, which gates which repository may mint
+#      a token at all;
+#   2. the service account's workloadIdentityUser binding, whose principalSet
+#      names the repository explicitly.
+#
+# Both changes here are ADDITIVE: old and new paths are accepted at once, so this
+# is safe to run before the transfer and leaves a working rollback. Once a deploy
+# has gone green under the new name, run this again with PRUNE=1 to drop the old
+# path.
+set -euo pipefail
+
+PROJECT=biblelabs-222720
+PROJNUM=424554024955
+POOL=github-pool
+PROVIDER=bible-bench
+CI_SA="bible-bench-ci-deploy@${PROJECT}.iam.gserviceaccount.com"
+
+OLD_REPO="YouVersion-Innovation-Lab/bible-accuracy-benchmark"
+NEW_REPO="youversion/biblelab-bible-accuracy-benchmark"
+BRANCHES="(assertion.ref=='refs/heads/beta' || assertion.ref=='refs/heads/release')"
+
+if [ "${PRUNE:-0}" = "1" ]; then
+  COND="assertion.repository=='${NEW_REPO}' && ${BRANCHES}"
+  echo ">> pruning: only ${NEW_REPO} will be accepted"
+else
+  COND="(assertion.repository=='${OLD_REPO}' || assertion.repository=='${NEW_REPO}') && ${BRANCHES}"
+  echo ">> additive: both ${OLD_REPO} and ${NEW_REPO} will be accepted"
+fi
+
+echo ">> 1/2 provider attribute condition"
+gcloud iam workload-identity-pools providers update-oidc "$PROVIDER" \
+  --project "$PROJECT" --location global --workload-identity-pool "$POOL" \
+  --attribute-condition "$COND"
+
+echo ">> 2/2 service-account binding for the new path"
+gcloud iam service-accounts add-iam-policy-binding "$CI_SA" \
+  --project "$PROJECT" --role roles/iam.workloadIdentityUser \
+  --member "principalSet://iam.googleapis.com/projects/${PROJNUM}/locations/global/workloadIdentityPools/${POOL}/attribute.repository/${NEW_REPO}" \
+  >/dev/null
+
+if [ "${PRUNE:-0}" = "1" ]; then
+  echo ">> removing the old binding"
+  gcloud iam service-accounts remove-iam-policy-binding "$CI_SA" \
+    --project "$PROJECT" --role roles/iam.workloadIdentityUser \
+    --member "principalSet://iam.googleapis.com/projects/${PROJNUM}/locations/global/workloadIdentityPools/${POOL}/attribute.repository/${OLD_REPO}" \
+    >/dev/null || echo "   (old binding already gone)"
+fi
+
+echo ">> condition now:"
+gcloud iam workload-identity-pools providers describe "$PROVIDER" \
+  --project "$PROJECT" --location global --workload-identity-pool "$POOL" \
+  --format='value(attributeCondition)'
+echo ">> Done."
