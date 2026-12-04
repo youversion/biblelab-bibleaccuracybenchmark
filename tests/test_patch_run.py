@@ -118,3 +118,113 @@ def test_cmd_run_touches_no_argument_that_was_deleted():
     referenced = set(re.findall(r"args\.([a-z_]+)", inspect.getsource(cli.cmd_run)))
     missing = sorted(a for a in referenced if not hasattr(args, a))
     assert not missing, f"cmd_run reads arguments the parser does not define: {missing}"
+
+
+# --- Starting a new run on a subset of dimensions (--only-tracks --fresh) ---------
+
+import pytest  # noqa: E402
+
+from bible_bench.cli import RunSetupError, _prepare_run_dir  # noqa: E402
+from bible_bench.results_store import LocalResultsStore  # noqa: E402
+
+RUN_DIR = "runs/v0.6-fast--m"
+RUN_KEY = "v0.6-fast--m"
+
+
+def _store(tmp_path):
+    return LocalResultsStore(tmp_path)
+
+
+def test_fresh_subset_run_starts_with_no_existing_manifest(tmp_path):
+    """No run stored yet: --fresh starts one, and orphaned files left without a
+    manifest are wiped so the scoring pass cannot read them back."""
+    store = _store(tmp_path)
+    store.write_text(f"{RUN_DIR}/theology.jsonl", '{"item_id": "stale"}\n')
+    patching = _prepare_run_dir(store, RUN_DIR, RUN_KEY,
+                                {"simple", "hallucination"}, fresh=True)
+    assert patching is False
+    assert store.read_text(f"{RUN_DIR}/theology.jsonl") is None
+
+
+def test_fresh_subset_run_replaces_a_failed_run_and_its_partial_theology(tmp_path):
+    """A failed run leaves an unfinished manifest and a partial theology.jsonl.
+    A fresh subset run must not inherit either: `_score_and_summarize` reads any
+    theology.jsonl it finds, so a leftover would score a dimension never run."""
+    store = _store(tmp_path)
+    store.write_json(f"{RUN_DIR}/manifest.json",
+                     {**PRIOR, "tracks": ["hallucination", "simple", "theology"],
+                      "finished_at": None, "published": False})
+    store.write_text(f"{RUN_DIR}/theology.jsonl", '{"item_id": "partial"}\n')
+    store.write_text(f"{RUN_DIR}/responses.jsonl", '{"item_id": "s1"}\n')
+    assert _prepare_run_dir(store, RUN_DIR, RUN_KEY,
+                            {"simple", "hallucination"}, fresh=True) is False
+    assert store.read_json(f"{RUN_DIR}/manifest.json") is None
+    assert store.read_text(f"{RUN_DIR}/theology.jsonl") is None
+    assert store.read_text(f"{RUN_DIR}/responses.jsonl") is None
+
+
+def test_patching_without_a_run_still_fails_loudly(tmp_path):
+    """Unchanged: --only-tracks alone never creates a run. A mistyped model id
+    must be an error, not a new one-dimension run."""
+    with pytest.raises(RunSetupError, match="No existing run at v0.6-fast--m to patch"):
+        _prepare_run_dir(_store(tmp_path), RUN_DIR, RUN_KEY, {"theology"}, fresh=False)
+
+
+def test_patching_an_existing_run_leaves_its_files_alone(tmp_path):
+    """Unchanged: a patch keeps every stored record of the other dimensions."""
+    store = _store(tmp_path)
+    store.write_json(f"{RUN_DIR}/manifest.json", PRIOR)
+    store.write_text(f"{RUN_DIR}/items.jsonl", '{"item_id": "s1"}\n')
+    assert _prepare_run_dir(store, RUN_DIR, RUN_KEY, {"theology"}, fresh=False) is True
+    assert store.read_json(f"{RUN_DIR}/manifest.json") == PRIOR
+    assert store.read_text(f"{RUN_DIR}/items.jsonl") == '{"item_id": "s1"}\n'
+
+
+def test_fresh_without_only_tracks_is_rejected(tmp_path):
+    with pytest.raises(RunSetupError, match="--fresh only applies with --only-tracks"):
+        _prepare_run_dir(_store(tmp_path), RUN_DIR, RUN_KEY, set(), fresh=True)
+
+
+def test_a_full_run_still_clears_the_directory(tmp_path):
+    store = _store(tmp_path)
+    store.write_json(f"{RUN_DIR}/manifest.json", PRIOR)
+    assert _prepare_run_dir(store, RUN_DIR, RUN_KEY, set(), fresh=False) is False
+    assert store.read_json(f"{RUN_DIR}/manifest.json") is None
+
+
+def test_theology_patched_onto_a_fresh_subset_run(tmp_path):
+    """The whole lifecycle: a fresh simple+hallucination run, finished, then
+    `--only-tracks theology` adds the third dimension. The fresh run's manifest
+    names only what it ran; the patch adds theology without re-dating or
+    resampling the others."""
+    fresh_run = {
+        "run_key": RUN_KEY, "tracks": ["hallucination", "simple"], "theology": None,
+        "items": [{"id": "s1"}], "hallucination_items": [{"id": "p1"}],
+        "started_at": "2026-12-03T20:00:00+00:00", "finished_at": None, "published": False,
+    }
+    _stamp_completion(fresh_run, set(), "2026-12-03T20:30:00+00:00")
+    assert fresh_run["tracks"] == ["hallucination", "simple"]
+    assert fresh_run["finished_at"] == "2026-12-03T20:30:00+00:00"
+    assert "patched_at" not in fresh_run
+
+    store = _store(tmp_path)
+    store.write_json(f"{RUN_DIR}/manifest.json", fresh_run)
+    assert _prepare_run_dir(store, RUN_DIR, RUN_KEY, {"theology"}, fresh=False) is True
+
+    theo = {"creed": "nicene", "items": [{"item_id": "t1"}]}
+    patch_manifest = {
+        "run_key": RUN_KEY, "tracks": ["theology"], "theology": theo,
+        "items": [], "hallucination_items": [],
+        "started_at": "2026-12-04T15:00:00+00:00", "finished_at": None, "published": False,
+    }
+    m = _carry_forward(patch_manifest, store.read_json(f"{RUN_DIR}/manifest.json"),
+                       {"theology"})
+    m = _stamp_completion(m, {"theology"}, "2026-12-04T15:30:00+00:00")
+    assert m["tracks"] == ["hallucination", "simple", "theology"]
+    assert m["items"] == [{"id": "s1"}]
+    assert m["hallucination_items"] == [{"id": "p1"}]
+    assert m["theology"] == theo
+    assert m["started_at"] == "2026-12-03T20:00:00+00:00"
+    assert m["finished_at"] == "2026-12-03T20:30:00+00:00"
+    assert m["patched_at"] == "2026-12-04T15:30:00+00:00"
+    assert m["patched_tracks"] == ["theology"]

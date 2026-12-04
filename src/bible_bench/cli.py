@@ -64,8 +64,9 @@ from .runner import (
 from .version import BENCHMARK_VERSION
 from .yv_client import BibleClient
 
-# The benchmark always runs all tracks — there is no track selection. Use
-# --only-tracks to patch a single dimension into an existing run.
+# A run covers all tracks unless --only-tracks narrows it: alone, that patches
+# dimensions into an existing run; with --fresh, it starts a new run limited to
+# those dimensions.
 ALL_TRACKS = ("simple", "hallucination", "theology")
 
 # A fast pass is a separate generation with the same questions — see cmd_run.
@@ -168,6 +169,38 @@ def _carry_forward(manifest: dict, prior: dict, only: set[str]) -> dict:
     return manifest
 
 
+class RunSetupError(Exception):
+    """The run directory is not in a state this invocation can proceed from."""
+
+
+def _prepare_run_dir(store, run_dir: str, run_key: str, only: set[str], fresh: bool) -> bool:
+    """Ready the run directory; return True when this invocation patches a run.
+
+    Three cases, chosen by the flags and never by what happens to be stored:
+
+    * no --only-tracks: a full run. Wipe the directory and start over.
+    * --only-tracks --fresh: a NEW run limited to those dimensions. Wipe the
+      directory exactly as a full run does, so nothing left behind by an earlier
+      run (a failed run's partial theology.jsonl, say) can be read back into
+      this one's summary — `_score_and_summarize` reads every stored track file.
+    * --only-tracks alone: patch those dimensions into the existing run, which
+      must have a manifest. A missing run is an error, not a cue to start one:
+      a mistyped model id would otherwise quietly create a one-dimension run.
+    """
+    if fresh and not only:
+        raise RunSetupError("--fresh only applies with --only-tracks; a run without "
+                            "--only-tracks already replaces the stored run.")
+    if only and not fresh:
+        if not store.read_json(f"{run_dir}/manifest.json"):
+            raise RunSetupError(
+                f"No existing run at {run_key} to patch. Drop --only-tracks to run the "
+                "whole benchmark, or add --fresh to start a new run limited to "
+                f"{sorted(only)}.")
+        return True
+    store.clear(run_dir)
+    return False
+
+
 def _stamp_completion(manifest: dict, only: set[str], now: str) -> dict:
     """Date the run, in place. A patch records its own time and leaves the run's
     own window alone; a full run closes its window."""
@@ -246,15 +279,21 @@ async def cmd_run(args) -> int:
         # obsolete and left Direct Quotation's 2,585 and Scripture in Answers'
         # 1,188 untouched. Re-running all 3,956 to replace 325 would spend tokens
         # reproducing answers already on disk.
-        if only:
-            if not store.read_json(f"{run_dir}/manifest.json"):
-                console.print(f"[red]No existing run at {run_key} to patch.[/red] "
-                              "Drop --only-tracks to run the whole benchmark.")
-                return 2
+        #
+        # --only-tracks --fresh starts a new run limited to those dimensions
+        # instead; a dimension left out can be patched in later.
+        try:
+            patching = _prepare_run_dir(store, run_dir, run_key, only, args.fresh)
+        except RunSetupError as e:
+            console.print(f"[red]{e}[/red]")
+            return 2
+        if patching:
             console.print(f"[yellow]Patching[/yellow] {sorted(only)} into the existing run; "
                           "other dimensions keep their stored records.")
-        else:
-            store.clear(run_dir)
+        elif only:
+            console.print(f"[yellow]New run[/yellow] limited to {sorted(only)}; any stored "
+                          f"run at {run_key} was replaced.")
+        patch_tracks = only if patching else set()
         items = []
         if "simple" in tracks:
             with console.status("Sampling simple-track items from spec…"):
@@ -341,8 +380,8 @@ async def cmd_run(args) -> int:
             "items": [i.to_json() for i in items],
             "hallucination_items": [i.to_json() for i in hallucination_items],
         }
-        if only:
-            _carry_forward(manifest, store.read_json(f"{run_dir}/manifest.json") or {}, only)
+        if patching:
+            _carry_forward(manifest, store.read_json(f"{run_dir}/manifest.json"), only)
         store.write_json(f"{run_dir}/manifest.json", manifest)
 
         # 2. Generation passes (fresh — the run dir was cleared above).
@@ -373,7 +412,7 @@ async def cmd_run(args) -> int:
                 id_key="item_id",
             )
 
-        _stamp_completion(manifest, only, _now())
+        _stamp_completion(manifest, patch_tracks, _now())
         store.write_json(f"{run_dir}/manifest.json", manifest)
 
         # 3. Scoring pass.
@@ -791,8 +830,15 @@ def build_parser() -> argparse.ArgumentParser:
                         "EXISTING run — the others keep their stored responses and "
                         "scores, and the summary still covers the whole run. Use when "
                         "one dimension's design changes: 'hallucination' re-asks 325 items "
-                        "instead of re-running all 3,956. Default: the whole benchmark, "
-                        "replacing the run.")
+                        "instead of re-running all 3,956. With --fresh, start a NEW run "
+                        "limited to these dimensions instead (a dimension left out can be "
+                        "patched in later). Default: the whole benchmark, replacing the run.")
+    r.add_argument("--fresh", action="store_true",
+                   help="With --only-tracks: replace any stored run for this model and "
+                        "version (exactly as a full run does, stale files included) and "
+                        "run only the listed dimensions. The manifest records only those. "
+                        "Without --fresh, --only-tracks patches an existing run and "
+                        "fails if there is none.")
     r.add_argument("--timeout", type=float, default=120.0,
                    help="Seconds to allow one model call before retrying (default 120). "
                         "Raise it for large reasoning models — Tencent Hy3 exceeds 120s "

@@ -143,3 +143,29 @@ Hallucination ≈ 415 calls, against ~4,240 for a full run.
 `--scale` still works and overrides what `--fast` would choose, e.g.
 `--fast --scale 0.25` for a bigger fast pass. `score` addresses a
 fast run with `--run-version v0.5-fast`.
+
+## Running or patching a subset of dimensions
+
+`--only-tracks` takes a comma-separated list of `simple`, `hallucination` and
+`theology`. It has two modes, chosen by flag and never by what is stored:
+
+* **Patch (default).** `--only-tracks theology` regenerates and rescores only the
+  listed dimensions and merges them into the EXISTING run for that model and
+  version. The other dimensions keep their stored records, the run keeps its
+  original dates and published state, and the summary still covers everything.
+  If no run is stored, the command fails rather than creating one.
+* **New run (`--fresh`).** `--only-tracks simple,hallucination --fresh` replaces
+  anything stored for that model and version (exactly as a full run does,
+  including a failed run's partial files) and runs only the listed dimensions.
+  The manifest records only those. A dimension left out shows as "—" on the site,
+  not as 0, and can be added later with a plain patch:
+
+```bash
+bible-bench run --base-url https://api.anthropic.com/v1 \
+  --api-key-env ANTHROPIC_API_KEY --model claude-haiku-5-5 --label "Claude Haiku 5.5" \
+  --fast --only-tracks simple,hallucination --fresh
+# later, to add theology to that same run:
+bible-bench run --base-url https://api.anthropic.com/v1 \
+  --api-key-env ANTHROPIC_API_KEY --model claude-haiku-5-5 --label "Claude Haiku 5.5" \
+  --fast --only-tracks theology
+```
